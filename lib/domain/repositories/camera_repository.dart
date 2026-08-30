@@ -1,4 +1,8 @@
-import 'dart:ui';
+class FocusPoint {
+  const FocusPoint(this.x, this.y);
+  final double x;
+  final double y;
+}
 
 class CameraSession {
   const CameraSession({
@@ -15,7 +19,7 @@ abstract interface class CameraRepository {
   Future<CameraSession> initialize();
   Future<String> capture();
   Future<void> setZoom(double zoom);
-  Future<void> setFocusPoint(Offset point);
+  Future<void> setFocusPoint(FocusPoint point);
   Future<void> deleteStagedFile(String path);
   Future<void> dispose();
 }

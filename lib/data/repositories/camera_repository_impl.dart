@@ -8,27 +8,22 @@ import 'package:permission_handler/permission_handler.dart';
 import 'package:uuid/uuid.dart';
 
 import '../../domain/repositories/camera_repository.dart';
-
-class CameraPermissionDenied implements Exception {
-  const CameraPermissionDenied(this.permanently);
-  final bool permanently;
-}
-
-class CameraUnavailable implements Exception {
-  const CameraUnavailable();
-}
+import '../../domain/failures/camera_failure.dart';
 
 class CameraRepositoryImpl implements CameraRepository {
   CameraController? _controller;
   final _uuid = const Uuid();
   @override
   Future<CameraSession> initialize() async {
+    await dispose();
     final permission = await Permission.camera.request();
     if (!permission.isGranted) {
-      throw CameraPermissionDenied(permission.isPermanentlyDenied);
+      throw CameraPermissionFailure(
+        permanentlyDenied: permission.isPermanentlyDenied,
+      );
     }
     final cameras = await availableCameras();
-    if (cameras.isEmpty) throw const CameraUnavailable();
+    if (cameras.isEmpty) throw const CameraUnavailableFailure();
     final back = cameras.where(
       (camera) => camera.lensDirection == CameraLensDirection.back,
     );
@@ -38,13 +33,19 @@ class CameraRepositoryImpl implements CameraRepository {
       enableAudio: false,
       imageFormatGroup: ImageFormatGroup.jpeg,
     );
-    await controller.initialize();
-    _controller = controller;
-    return CameraSession(
-      controller: controller,
-      minZoom: await controller.getMinZoomLevel(),
-      maxZoom: await controller.getMaxZoomLevel(),
-    );
+    try {
+      await controller.initialize();
+      _controller = controller;
+      return CameraSession(
+        controller: controller,
+        minZoom: await controller.getMinZoomLevel(),
+        maxZoom: await controller.getMaxZoomLevel(),
+      );
+    } catch (_) {
+      await controller.dispose();
+      if (identical(_controller, controller)) _controller = null;
+      rethrow;
+    }
   }
 
   @override
@@ -71,11 +72,11 @@ class CameraRepositoryImpl implements CameraRepository {
   @override
   Future<void> setZoom(double zoom) async => _controller?.setZoomLevel(zoom);
   @override
-  Future<void> setFocusPoint(Offset point) async {
+  Future<void> setFocusPoint(FocusPoint point) async {
     final controller = _controller;
     if (controller == null) return;
     try {
-      await controller.setFocusPoint(point);
+      await controller.setFocusPoint(Offset(point.x, point.y));
     } on CameraException {
       /* Unsupported on some devices. */
     }

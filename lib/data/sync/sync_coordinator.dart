@@ -1,26 +1,36 @@
 import 'dart:async';
 import 'dart:io';
 
-import 'package:workmanager/workmanager.dart';
-
 import '../../domain/entities/batch.dart';
 import '../../domain/entities/upload_result.dart';
 import '../../domain/entities/upload_status.dart';
 import '../../domain/repositories/batch_repository.dart';
 import '../../domain/repositories/connectivity_repository.dart';
 import '../../domain/repositories/sync_repository.dart';
+import '../../domain/services/background_sync_scheduler.dart';
 import '../services/mock_api_service.dart';
 
 class SyncCoordinator implements SyncRepository {
-  SyncCoordinator(this._batches, this._connectivity, this._api);
+  SyncCoordinator(
+    this._batches,
+    this._connectivity,
+    this._api,
+    this._scheduler,
+  );
   final BatchRepository _batches;
   final ConnectivityRepository _connectivity;
   final MockApiService _api;
+  final BackgroundSyncScheduler _scheduler;
   Future<void> _syncQueue = Future<void>.value();
   final _progress = StreamController<SyncProgress>.broadcast();
+  final _activity = StreamController<SyncActivity>.broadcast();
+  int _queuedOperations = 0;
 
   @override
   Stream<SyncProgress> get progress => _progress.stream;
+
+  @override
+  Stream<SyncActivity> get activity => _activity.stream;
 
   @override
   Future<void> syncPending() => _queued(() async {
@@ -29,10 +39,10 @@ class SyncCoordinator implements SyncRepository {
       await _scheduleRetry();
       return;
     }
-    while (true) {
-      final batch = await _batches.claimNextRetryable();
-      if (batch == null) return;
-      await _upload(batch);
+    final candidates = await _batches.getRetryable();
+    for (final candidate in candidates) {
+      final batch = await _batches.claimBatch(candidate.id);
+      if (batch != null) await _uploadSafely(batch);
     }
   });
 
@@ -44,13 +54,29 @@ class SyncCoordinator implements SyncRepository {
       return;
     }
     final batch = await _batches.claimBatch(batchId);
-    if (batch != null) await _upload(batch);
+    if (batch != null) await _uploadSafely(batch);
   });
 
   Future<void> _queued(Future<void> Function() action) {
-    final next = _syncQueue.then((_) => action());
-    _syncQueue = next.catchError((Object _) {});
+    _queuedOperations++;
+    if (_queuedOperations == 1) _activity.add(const SyncActivity(active: true));
+    final next = _syncQueue.then((_) => action()).whenComplete(() {
+      _queuedOperations--;
+      if (_queuedOperations == 0) {
+        _activity.add(const SyncActivity(active: false));
+      }
+    });
+    _syncQueue = next.catchError((Object _, StackTrace _) {});
     return next;
+  }
+
+  Future<void> _uploadSafely(Batch batch) async {
+    try {
+      await _upload(batch);
+    } catch (_) {
+      await _batches.updateStatus(batch.id, UploadStatus.failedServerError);
+      await _scheduleRetry();
+    }
   }
 
   Future<void> _upload(Batch batch) async {
@@ -97,13 +123,5 @@ class SyncCoordinator implements SyncRepository {
     }
   }
 
-  Future<void> _scheduleRetry() async {
-    await Workmanager().registerOneOffTask(
-      'camera-sync-retry',
-      'cameraSyncPendingUploads',
-      initialDelay: const Duration(minutes: 1),
-      constraints: Constraints(networkType: NetworkType.connected),
-      existingWorkPolicy: ExistingWorkPolicy.replace,
-    );
-  }
+  Future<void> _scheduleRetry() => _scheduler.scheduleRetry();
 }

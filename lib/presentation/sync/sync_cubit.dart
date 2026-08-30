@@ -43,24 +43,28 @@ class SyncCubit extends Cubit<SyncState> {
         ),
       );
     });
+    _activitySubscription = _repository.activity.listen((activity) {
+      emit(state.copyWith(syncing: activity.active));
+    });
   }
   final SyncRepository _repository;
   late final StreamSubscription<SyncProgress> _progressSubscription;
+  late final StreamSubscription<SyncActivity> _activitySubscription;
+
+  void start() => unawaited(retryNow());
 
   Future<void> retryNow({String? batchId}) async {
     if (state.syncing) return;
-    emit(state.copyWith(syncing: true, clearError: true));
+    emit(state.copyWith(clearError: true));
     try {
       if (batchId == null) {
         await _repository.syncPending();
       } else {
         await _repository.syncBatch(batchId);
       }
-      emit(state.copyWith(syncing: false));
     } catch (_) {
       emit(
         state.copyWith(
-          syncing: false,
           error: 'Upload could not be completed. It remains safely queued.',
         ),
       );
@@ -72,6 +76,7 @@ class SyncCubit extends Cubit<SyncState> {
   @override
   Future<void> close() async {
     await _progressSubscription.cancel();
+    await _activitySubscription.cancel();
     return super.close();
   }
 }

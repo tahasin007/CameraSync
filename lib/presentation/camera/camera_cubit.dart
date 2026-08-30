@@ -1,10 +1,8 @@
-import 'dart:ui';
-
 import 'package:camera/camera.dart';
 import 'package:equatable/equatable.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 
-import '../../data/repositories/camera_repository_impl.dart';
+import '../../domain/failures/camera_failure.dart';
 import '../../domain/repositories/camera_repository.dart';
 
 enum CameraPhase {
@@ -70,7 +68,13 @@ class CameraCubit extends Cubit<CameraState> {
   CameraCubit(this._repository) : super(const CameraState());
   final CameraRepository _repository;
   double _zoomAtGestureStart = 1;
+  bool _initializing = false;
+  bool _resumeCamera = false;
+  bool _zoomInFlight = false;
+  double? _pendingZoom;
   Future<void> initialize() async {
+    if (_initializing) return;
+    _initializing = true;
     emit(state.copyWith(phase: CameraPhase.loading, clearMessage: true));
     try {
       final session = await _repository.initialize();
@@ -87,15 +91,15 @@ class CameraCubit extends Cubit<CameraState> {
           zoom: initialZoom,
         ),
       );
-    } on CameraPermissionDenied catch (error) {
+    } on CameraPermissionFailure catch (error) {
       emit(
         state.copyWith(
-          phase: error.permanently
+          phase: error.permanentlyDenied
               ? CameraPhase.permissionPermanentlyDenied
               : CameraPhase.permissionDenied,
         ),
       );
-    } on CameraUnavailable {
+    } on CameraUnavailableFailure {
       emit(state.copyWith(phase: CameraPhase.unavailable));
     } catch (_) {
       emit(
@@ -104,6 +108,8 @@ class CameraCubit extends Cubit<CameraState> {
           message: 'Could not initialize the camera.',
         ),
       );
+    } finally {
+      _initializing = false;
     }
   }
 
@@ -140,16 +146,27 @@ class CameraCubit extends Cubit<CameraState> {
   Future<void> updateScale(double scale) =>
       setZoom(_zoomAtGestureStart * scale);
   Future<void> setZoom(double value) async {
-    final zoom = value.clamp(state.minZoom, state.maxZoom).toDouble();
+    _pendingZoom = value.clamp(state.minZoom, state.maxZoom).toDouble();
+    if (_zoomInFlight) return;
+    _zoomInFlight = true;
     try {
-      await _repository.setZoom(zoom);
-      emit(state.copyWith(zoom: zoom));
+      while (_pendingZoom != null) {
+        final zoom = _pendingZoom!;
+        _pendingZoom = null;
+        await _repository.setZoom(zoom);
+        emit(state.copyWith(zoom: zoom));
+      }
     } catch (_) {
-      emit(state.copyWith(message: 'Zoom is not supported at that level.'));
+      _pendingZoom = null;
+      if (state.phase == CameraPhase.ready) {
+        emit(state.copyWith(message: 'Zoom is not supported at that level.'));
+      }
+    } finally {
+      _zoomInFlight = false;
     }
   }
 
-  Future<void> focus(Offset normalized) async {
+  Future<void> focus(FocusPoint normalized) async {
     try {
       await _repository.setFocusPoint(normalized);
     } catch (_) {
@@ -162,6 +179,23 @@ class CameraCubit extends Cubit<CameraState> {
   }
 
   void clearMessage() => emit(state.copyWith(clearMessage: true));
+
+  Future<void> appPaused() async {
+    _pendingZoom = null;
+    _resumeCamera =
+        state.phase == CameraPhase.ready ||
+        state.phase == CameraPhase.permissionPermanentlyDenied;
+    if (state.phase == CameraPhase.ready) {
+      await _repository.dispose();
+      emit(state.copyWith(phase: CameraPhase.loading));
+    }
+  }
+
+  Future<void> appResumed() async {
+    if (!_resumeCamera) return;
+    _resumeCamera = false;
+    await initialize();
+  }
 
   @override
   Future<void> close() async {

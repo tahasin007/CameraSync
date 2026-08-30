@@ -11,3 +11,8 @@ class SyncProgress {
   final int totalImages;
   double get fraction => totalImages == 0 ? 0 : completedImages / totalImages;
 }
+
+class SyncActivity {
+  const SyncActivity({required this.active});
+  final bool active;
+}

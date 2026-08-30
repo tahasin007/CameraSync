@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:developer' as developer;
 import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
@@ -6,6 +7,7 @@ import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:workmanager/workmanager.dart';
 
 import 'app/app_dependencies.dart';
+import 'app/background_dependencies.dart';
 import 'presentation/camera/camera_cubit.dart';
 import 'presentation/camera/camera_preview_screen.dart';
 import 'presentation/pending/pending_uploads_cubit.dart';
@@ -18,9 +20,9 @@ void callbackDispatcher() {
   Workmanager().executeTask((task, inputData) async {
     WidgetsFlutterBinding.ensureInitialized();
     ui.DartPluginRegistrant.ensureInitialized();
-    AppDependencies? dependencies;
+    BackgroundDependencies? dependencies;
     try {
-      dependencies = await AppDependencies.create(background: true);
+      dependencies = await BackgroundDependencies.create();
       await dependencies.syncCoordinator.syncPending();
       return true;
     } catch (_) {
@@ -58,7 +60,6 @@ class _CameraSyncAppState extends State<CameraSyncApp> {
   @override
   void initState() {
     super.initState();
-    unawaited(widget.dependencies.syncCoordinator.syncPending());
     _connectivitySubscription = widget
         .dependencies
         .connectivityRepository
@@ -67,9 +68,25 @@ class _CameraSyncAppState extends State<CameraSyncApp> {
           _connectivityDebounce?.cancel();
           _connectivityDebounce = Timer(
             const Duration(seconds: 2),
-            widget.dependencies.syncCoordinator.syncPending,
+            _syncSafely,
           );
         });
+  }
+
+  void _syncSafely() {
+    unawaited(
+      widget.dependencies.syncCoordinator.syncPending().catchError((
+        Object error,
+        StackTrace stackTrace,
+      ) {
+        developer.log(
+          'Automatic sync failed',
+          name: 'CameraSync.Sync',
+          error: error,
+          stackTrace: stackTrace,
+        );
+      }),
+    );
   }
 
   @override
@@ -93,7 +110,8 @@ class _CameraSyncAppState extends State<CameraSyncApp> {
               ..observeBatches(),
       ),
       BlocProvider(
-        create: (_) => SyncCubit(widget.dependencies.syncCoordinator),
+        lazy: false,
+        create: (_) => SyncCubit(widget.dependencies.syncCoordinator)..start(),
       ),
     ],
     child: MaterialApp(

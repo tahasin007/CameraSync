@@ -6,6 +6,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:permission_handler/permission_handler.dart';
 
+import '../../domain/repositories/camera_repository.dart';
 import '../pending/pending_uploads_cubit.dart';
 import '../pending/pending_uploads_screen.dart';
 import '../sync/sync_cubit.dart';
@@ -17,16 +18,51 @@ class CameraPreviewScreen extends StatefulWidget {
   State<CameraPreviewScreen> createState() => _CameraPreviewScreenState();
 }
 
-class _CameraPreviewScreenState extends State<CameraPreviewScreen> {
+class _CameraPreviewScreenState extends State<CameraPreviewScreen>
+    with WidgetsBindingObserver {
   Offset? _focusPoint;
   int _focusToken = 0;
-  void _showFocus(Offset local, Size size) {
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    super.dispose();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.paused ||
+        state == AppLifecycleState.inactive) {
+      unawaited(context.read<CameraCubit>().appPaused());
+    } else if (state == AppLifecycleState.resumed) {
+      unawaited(context.read<CameraCubit>().appResumed());
+      unawaited(context.read<PendingUploadsCubit>().refresh());
+    }
+  }
+
+  void _showFocus(Offset local, Size size, CameraController controller) {
     final token = ++_focusToken;
     setState(() => _focusPoint = local);
+    final preview = controller.value.previewSize!;
+    final sourceWidth = preview.height;
+    final sourceHeight = preview.width;
+    final scale = (size.width / sourceWidth) > (size.height / sourceHeight)
+        ? size.width / sourceWidth
+        : size.height / sourceHeight;
+    final renderedWidth = sourceWidth * scale;
+    final renderedHeight = sourceHeight * scale;
+    final cropX = (renderedWidth - size.width) / 2;
+    final cropY = (renderedHeight - size.height) / 2;
     context.read<CameraCubit>().focus(
-      Offset(
-        (local.dx / size.width).clamp(0, 1),
-        (local.dy / size.height).clamp(0, 1),
+      FocusPoint(
+        ((local.dx + cropX) / renderedWidth).clamp(0, 1),
+        ((local.dy + cropY) / renderedHeight).clamp(0, 1),
       ),
     );
     Future<void>.delayed(const Duration(milliseconds: 900), () {
@@ -125,7 +161,8 @@ class _CameraPreviewScreenState extends State<CameraPreviewScreen> {
                   context.read<CameraCubit>().updateScale(details.scale);
                 }
               },
-              onTapUp: (details) => _showFocus(details.localPosition, size),
+              onTapUp: (details) =>
+                  _showFocus(details.localPosition, size, state.controller!),
               child: Stack(
                 fit: StackFit.expand,
                 children: [
