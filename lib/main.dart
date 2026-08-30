@@ -1,122 +1,112 @@
+import 'dart:async';
+import 'dart:ui' as ui;
+
 import 'package:flutter/material.dart';
+import 'package:flutter_bloc/flutter_bloc.dart';
+import 'package:workmanager/workmanager.dart';
 
-void main() {
-  runApp(const MyApp());
+import 'app/app_dependencies.dart';
+import 'presentation/camera/camera_cubit.dart';
+import 'presentation/camera/camera_preview_screen.dart';
+import 'presentation/pending/pending_uploads_cubit.dart';
+import 'presentation/sync/sync_cubit.dart';
+
+const syncTaskName = 'cameraSyncPendingUploads';
+
+@pragma('vm:entry-point')
+void callbackDispatcher() {
+  Workmanager().executeTask((task, inputData) async {
+    WidgetsFlutterBinding.ensureInitialized();
+    ui.DartPluginRegistrant.ensureInitialized();
+    AppDependencies? dependencies;
+    try {
+      dependencies = await AppDependencies.create(background: true);
+      await dependencies.syncCoordinator.syncPending();
+      return true;
+    } catch (_) {
+      return false;
+    } finally {
+      await dependencies?.dispose();
+    }
+  });
 }
 
-class MyApp extends StatelessWidget {
-  const MyApp({super.key});
+Future<void> main() async {
+  WidgetsFlutterBinding.ensureInitialized();
+  final dependencies = await AppDependencies.create();
+  await Workmanager().initialize(callbackDispatcher);
+  await Workmanager().registerPeriodicTask(
+    'camera-sync-periodic',
+    syncTaskName,
+    frequency: const Duration(minutes: 15),
+    constraints: Constraints(networkType: NetworkType.connected),
+    existingWorkPolicy: ExistingPeriodicWorkPolicy.keep,
+  );
+  runApp(CameraSyncApp(dependencies: dependencies));
+}
 
-  // This widget is the root of your application.
+class CameraSyncApp extends StatefulWidget {
+  const CameraSyncApp({super.key, required this.dependencies});
+  final AppDependencies dependencies;
   @override
-  Widget build(BuildContext context) {
-    return MaterialApp(
-      title: 'Flutter Demo',
+  State<CameraSyncApp> createState() => _CameraSyncAppState();
+}
+
+class _CameraSyncAppState extends State<CameraSyncApp> {
+  StreamSubscription<dynamic>? _connectivitySubscription;
+  Timer? _connectivityDebounce;
+  @override
+  void initState() {
+    super.initState();
+    unawaited(widget.dependencies.syncCoordinator.syncPending());
+    _connectivitySubscription = widget
+        .dependencies
+        .connectivityRepository
+        .changes
+        .listen((_) {
+          _connectivityDebounce?.cancel();
+          _connectivityDebounce = Timer(
+            const Duration(seconds: 2),
+            widget.dependencies.syncCoordinator.syncPending,
+          );
+        });
+  }
+
+  @override
+  void dispose() {
+    _connectivityDebounce?.cancel();
+    _connectivitySubscription?.cancel();
+    widget.dependencies.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => MultiBlocProvider(
+    providers: [
+      BlocProvider(
+        create: (_) =>
+            CameraCubit(widget.dependencies.cameraRepository)..initialize(),
+      ),
+      BlocProvider(
+        create: (_) =>
+            PendingUploadsCubit(widget.dependencies.batchRepository)
+              ..observeBatches(),
+      ),
+      BlocProvider(
+        create: (_) => SyncCubit(widget.dependencies.syncCoordinator),
+      ),
+    ],
+    child: MaterialApp(
+      debugShowCheckedModeBanner: false,
+      title: 'CameraSync',
       theme: ThemeData(
-        // This is the theme of your application.
-        //
-        // TRY THIS: Try running your application with "flutter run". You'll see
-        // the application has a purple toolbar. Then, without quitting the app,
-        // try changing the seedColor in the colorScheme below to Colors.green
-        // and then invoke "hot reload" (save your changes or press the "hot
-        // reload" button in a Flutter-supported IDE, or press "r" if you used
-        // the command line to start the app).
-        //
-        // Notice that the counter didn't reset back to zero; the application
-        // state is not lost during the reload. To reset the state, use hot
-        // restart instead.
-        //
-        // This works for code too, not just values: Most code changes can be
-        // tested with just a hot reload.
-        colorScheme: .fromSeed(seedColor: Colors.deepPurple),
-      ),
-      home: const MyHomePage(title: 'Flutter Demo Home Page'),
-    );
-  }
-}
-
-class MyHomePage extends StatefulWidget {
-  const MyHomePage({super.key, required this.title});
-
-  // This widget is the home page of your application. It is stateful, meaning
-  // that it has a State object (defined below) that contains fields that affect
-  // how it looks.
-
-  // This class is the configuration for the state. It holds the values (in this
-  // case the title) provided by the parent (in this case the App widget) and
-  // used by the build method of the State. Fields in a Widget subclass are
-  // always marked "final".
-
-  final String title;
-
-  @override
-  State<MyHomePage> createState() => _MyHomePageState();
-}
-
-class _MyHomePageState extends State<MyHomePage> {
-  int _counter = 0;
-
-  void _incrementCounter() {
-    setState(() {
-      // This call to setState tells the Flutter framework that something has
-      // changed in this State, which causes it to rerun the build method below
-      // so that the display can reflect the updated values. If we changed
-      // _counter without calling setState(), then the build method would not be
-      // called again, and so nothing would appear to happen.
-      _counter++;
-    });
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    // This method is rerun every time setState is called, for instance as done
-    // by the _incrementCounter method above.
-    //
-    // The Flutter framework has been optimized to make rerunning build methods
-    // fast, so that you can just rebuild anything that needs updating rather
-    // than having to individually change instances of widgets.
-    return Scaffold(
-      appBar: AppBar(
-        // TRY THIS: Try changing the color here to a specific color (to
-        // Colors.amber, perhaps?) and trigger a hot reload to see the AppBar
-        // change color while the other colors stay the same.
-        backgroundColor: Theme.of(context).colorScheme.inversePrimary,
-        // Here we take the value from the MyHomePage object that was created by
-        // the App.build method, and use it to set our appbar title.
-        title: Text(widget.title),
-      ),
-      body: Center(
-        // Center is a layout widget. It takes a single child and positions it
-        // in the middle of the parent.
-        child: Column(
-          // Column is also a layout widget. It takes a list of children and
-          // arranges them vertically. By default, it sizes itself to fit its
-          // children horizontally, and tries to be as tall as its parent.
-          //
-          // Column has various properties to control how it sizes itself and
-          // how it positions its children. Here we use mainAxisAlignment to
-          // center the children vertically; the main axis here is the vertical
-          // axis because Columns are vertical (the cross axis would be
-          // horizontal).
-          //
-          // TRY THIS: Invoke "debug painting" (choose the "Toggle Debug Paint"
-          // action in the IDE, or press "p" in the console), to see the
-          // wireframe for each widget.
-          mainAxisAlignment: .center,
-          children: [
-            const Text('You have pushed the button this many times:'),
-            Text(
-              '$_counter',
-              style: Theme.of(context).textTheme.headlineMedium,
-            ),
-          ],
+        colorScheme: ColorScheme.fromSeed(
+          seedColor: const Color(0xff2357d9),
+          brightness: Brightness.dark,
         ),
+        useMaterial3: true,
       ),
-      floatingActionButton: FloatingActionButton(
-        onPressed: _incrementCounter,
-        tooltip: 'Increment',
-        child: const Icon(Icons.add),
-      ),
-    );
-  }
+      home: const CameraPreviewScreen(),
+    ),
+  );
 }
