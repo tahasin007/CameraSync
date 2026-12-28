@@ -12,7 +12,22 @@ class PendingUploadsScreen extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => Scaffold(
-    appBar: AppBar(title: const Text('Uploads')),
+    appBar: AppBar(
+      title: const Text('Uploads'),
+      actions: [
+        BlocSelector<PendingUploadsCubit, PendingUploadsState, bool>(
+          selector: (queue) => queue.uploadedCount > 0,
+          builder: (context, hasUploaded) => IconButton(
+            tooltip: 'Clear uploaded',
+            icon: const Icon(Icons.clear_all),
+            onPressed: hasUploaded
+                ? context.read<PendingUploadsCubit>().clearUploaded
+                : null,
+          ),
+        ),
+        const SizedBox(width: 8),
+      ],
+    ),
     body: BlocBuilder<PendingUploadsCubit, PendingUploadsState>(
       builder: (context, queue) {
         if (queue.loading) {

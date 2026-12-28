@@ -27,4 +27,6 @@ abstract interface class BatchRepository {
   /// Requeues uploads whose claim is older than [olderThan]. Returns true if
   /// other uploads still hold a valid claim.
   Future<bool> recoverInterruptedUploads({required Duration olderThan});
+
+  Future<void> deleteUploaded();
 }

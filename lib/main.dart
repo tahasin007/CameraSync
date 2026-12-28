@@ -39,7 +39,7 @@ class CameraSyncApp extends StatelessWidget {
         create: (_) => CameraCubit(
           dependencies.cameraRepository,
           dependencies.photoRepository,
-        )..initialize(),
+        )..start(),
       ),
       BlocProvider(
         create: (_) =>

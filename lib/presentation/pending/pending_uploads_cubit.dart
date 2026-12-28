@@ -60,6 +60,11 @@ class PendingUploadsCubit extends Cubit<PendingUploadsState> {
     errorMessage: 'Could not refresh the local upload queue.',
   );
 
+  Future<void> clearUploaded() => _run(
+    _repository.deleteUploaded,
+    errorMessage: 'Could not clear the uploaded items.',
+  );
+
   /// Returns null if the batch was not saved.
   Future<Batch?> createBatch(List<String> paths) async {
     if (state.saving) return null;

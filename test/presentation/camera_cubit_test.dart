@@ -51,6 +51,14 @@ void main() {
     expect(camera.opened, 2);
   });
 
+  test('unsent photos are restored before new ones', () async {
+    photos.unsent = ['old'];
+    await cubit.initialize();
+    await cubit.capture();
+    await cubit.restoreUnsentPhotos();
+    expect(cubit.state.stagedPaths, ['old', 'saved/1.jpg']);
+  });
+
   test('queueing photos keeps ones captured in the meantime', () async {
     await cubit.initialize();
     await cubit.capture();

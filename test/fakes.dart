@@ -53,11 +53,14 @@ class FakeScheduler implements BackgroundSyncScheduler {
 }
 
 class FakePhotos implements PhotoRepository {
+  List<String> unsent = [];
   final deleted = <String>[];
   @override
   Future<String> save(String temporaryPath) async => 'saved/$temporaryPath';
   @override
   Future<void> delete(String path) async => deleted.add(path);
+  @override
+  Future<List<String>> findUnsent() async => unsent;
 }
 
 class FakeCamera implements CameraRepository {

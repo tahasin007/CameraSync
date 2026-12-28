@@ -122,4 +122,14 @@ void main() {
     expect(uploads.uploaded, isEmpty);
     expect(scheduler.scheduled, 1);
   });
+
+  test('clearing uploaded batches keeps waiting ones', () async {
+    final done = await batches.createBatch(['a']);
+    await sync.syncBatch(done.id);
+    final waiting = await batches.createBatch(['b']);
+    await batches.deleteUploaded();
+    expect((await batches.getAll()).map((batch) => batch.id), [waiting.id]);
+    final images = await (await database.database).query('batch_images');
+    expect(images.single['local_path'], 'b');
+  });
 }

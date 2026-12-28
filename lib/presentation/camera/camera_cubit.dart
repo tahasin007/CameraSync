@@ -79,6 +79,11 @@ class CameraCubit extends Cubit<CameraState> {
   bool _zoomInFlight = false;
   double? _pendingZoom;
 
+  void start() {
+    unawaited(initialize());
+    unawaited(restoreUnsentPhotos());
+  }
+
   Future<void> initialize() async {
     if (_initializing) return;
     _initializing = true;
@@ -127,6 +132,24 @@ class CameraCubit extends Cubit<CameraState> {
     }
     // The user may have come back before the camera finished closing.
     if (_resumeCamera && !_inBackground) await appResumed();
+  }
+
+  /// Brings back photos that were staged when the app was last closed.
+  Future<void> restoreUnsentPhotos() async {
+    try {
+      final unsent = await _photos.findUnsent();
+      final restored = unsent.where(
+        (path) => !state.stagedPaths.contains(path),
+      );
+      emit(state.copyWith(stagedPaths: [...restored, ...state.stagedPaths]));
+    } catch (error, stackTrace) {
+      developer.log(
+        'Could not restore unsent photos',
+        name: 'CameraSync.Camera',
+        error: error,
+        stackTrace: stackTrace,
+      );
+    }
   }
 
   Future<void> capture() async {

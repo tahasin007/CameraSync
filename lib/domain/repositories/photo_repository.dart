@@ -4,4 +4,7 @@ abstract interface class PhotoRepository {
   Future<String> save(String temporaryPath);
 
   Future<void> delete(String path);
+
+  /// Photos that were captured but never added to a batch, oldest first.
+  Future<List<String>> findUnsent();
 }

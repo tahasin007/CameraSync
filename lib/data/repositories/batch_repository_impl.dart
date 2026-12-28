@@ -218,6 +218,18 @@ class BatchRepositoryImpl implements BatchRepository {
     return remaining > 0;
   }
 
+  @override
+  Future<void> deleteUploaded() async {
+    await _withDatabaseRetry(
+      (db) => db.delete(
+        'batches',
+        where: 'status = ?',
+        whereArgs: [UploadStatus.uploaded.databaseValue],
+      ),
+    );
+    _bus.notify();
+  }
+
   static String _now() => DateTime.now().toUtc().toIso8601String();
 
   Future<T> _withDatabaseRetry<T>(

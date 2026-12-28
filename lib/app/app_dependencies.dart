@@ -41,7 +41,7 @@ class BackgroundDependencies {
 class _SyncDependencies {
   _SyncDependencies(BackgroundSyncScheduler scheduler) {
     batches = BatchRepositoryImpl(AppDatabase(), bus);
-    photos = PhotoRepositoryImpl();
+    photos = PhotoRepositoryImpl(batches);
     sync = SyncCoordinator(
       batches,
       photos,
