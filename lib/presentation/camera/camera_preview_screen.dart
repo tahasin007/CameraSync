@@ -349,7 +349,11 @@ class _CaptureTray extends StatelessWidget {
               child: const CircleAvatar(
                 radius: 11,
                 backgroundColor: Colors.black87,
-                child: Icon(Icons.close, size: 15),
+                child: Icon(
+                  Icons.close,
+                  size: 15,
+                  semanticLabel: 'Remove photo',
+                ),
               ),
             ),
           ),
