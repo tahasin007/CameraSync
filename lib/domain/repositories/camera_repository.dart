@@ -17,9 +17,10 @@ class CameraSession {
 
 abstract interface class CameraRepository {
   Future<CameraSession> initialize();
+
+  /// Takes a photo and returns the path of a temporary file.
   Future<String> capture();
   Future<void> setZoom(double zoom);
   Future<void> setFocusPoint(FocusPoint point);
-  Future<void> deleteStagedFile(String path);
   Future<void> dispose();
 }

@@ -1,9 +1,11 @@
 import 'dart:async';
+import 'dart:developer' as developer;
 
 import 'package:equatable/equatable.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 
 import '../../domain/entities/upload_result.dart';
+import '../../domain/repositories/connectivity_repository.dart';
 import '../../domain/repositories/sync_repository.dart';
 
 class SyncState extends Equatable {
@@ -32,29 +34,49 @@ class SyncState extends Equatable {
 }
 
 class SyncCubit extends Cubit<SyncState> {
-  SyncCubit(this._repository) : super(const SyncState()) {
-    _progressSubscription = _repository.progress.listen((progress) {
-      emit(
-        state.copyWith(
-          progressByBatch: {
-            ...state.progressByBatch,
-            progress.batchId: progress,
-          },
-        ),
-      );
-    });
-    _activitySubscription = _repository.activity.listen((activity) {
-      emit(state.copyWith(syncing: activity.active));
-    });
+  SyncCubit(this._repository, this._connectivity) : super(const SyncState()) {
+    _subscriptions.addAll([
+      _repository.progress.listen((progress) {
+        emit(
+          state.copyWith(
+            progressByBatch: {
+              ...state.progressByBatch,
+              progress.batchId: progress,
+            },
+          ),
+        );
+      }),
+      _repository.activity.listen((activity) {
+        emit(
+          state.copyWith(
+            syncing: activity.active,
+            progressByBatch: activity.active ? null : const {},
+          ),
+        );
+      }),
+    ]);
   }
+
+  static const _connectivityDebounce = Duration(seconds: 2);
+
   final SyncRepository _repository;
-  late final StreamSubscription<SyncProgress> _progressSubscription;
-  late final StreamSubscription<SyncActivity> _activitySubscription;
+  final ConnectivityRepository _connectivity;
+  final _subscriptions = <StreamSubscription<void>>[];
+  Timer? _connectivityTimer;
 
-  void start() => unawaited(retryNow());
+  /// Syncs now and again whenever the network changes.
+  void start() {
+    unawaited(retryNow());
+    _subscriptions.add(
+      _connectivity.changes.listen((_) {
+        _connectivityTimer?.cancel();
+        _connectivityTimer = Timer(_connectivityDebounce, retryNow);
+      }),
+    );
+  }
 
+  /// Safe to call during a sync: the repository runs requests one at a time.
   Future<void> retryNow({String? batchId}) async {
-    if (state.syncing) return;
     emit(state.copyWith(clearError: true));
     try {
       if (batchId == null) {
@@ -62,7 +84,14 @@ class SyncCubit extends Cubit<SyncState> {
       } else {
         await _repository.syncBatch(batchId);
       }
-    } catch (_) {
+    } catch (error, stackTrace) {
+      developer.log(
+        'Sync failed',
+        name: 'CameraSync.Sync',
+        error: error,
+        stackTrace: stackTrace,
+      );
+      if (isClosed) return;
       emit(
         state.copyWith(
           error: 'Upload could not be completed. It remains safely queued.',
@@ -75,8 +104,10 @@ class SyncCubit extends Cubit<SyncState> {
 
   @override
   Future<void> close() async {
-    await _progressSubscription.cancel();
-    await _activitySubscription.cancel();
+    _connectivityTimer?.cancel();
+    for (final subscription in _subscriptions) {
+      await subscription.cancel();
+    }
     return super.close();
   }
 }

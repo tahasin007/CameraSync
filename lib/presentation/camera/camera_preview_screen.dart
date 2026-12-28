@@ -91,8 +91,8 @@ class _CameraPreviewScreenState extends State<CameraPreviewScreen>
         actions: [
           BlocBuilder<PendingUploadsCubit, PendingUploadsState>(
             builder: (context, state) => Badge(
-              isLabelVisible: state.activeCount > 0,
-              label: Text('${state.activeCount}'),
+              isLabelVisible: state.waitingCount > 0,
+              label: Text('${state.waitingCount}'),
               child: IconButton(
                 tooltip: 'Pending uploads',
                 icon: const Icon(Icons.cloud_upload_outlined),
@@ -203,11 +203,11 @@ class _CameraPreviewScreenState extends State<CameraPreviewScreen>
                     ? null
                     : () => _createBatch(state.stagedPaths),
                 icon: const Icon(Icons.cloud_upload),
-                label: Text(
-                  state.stagedPaths.length == 1
-                      ? 'Upload photo'
-                      : 'Upload ${state.stagedPaths.length} photos',
-                ),
+                label: Text(switch (state.stagedPaths.length) {
+                  0 => 'Upload photos',
+                  1 => 'Upload photo',
+                  final count => 'Upload $count photos',
+                }),
               ),
             ),
             const SizedBox(width: 18),
@@ -231,11 +231,9 @@ class _CameraPreviewScreenState extends State<CameraPreviewScreen>
   );
 
   Future<void> _createBatch(List<String> paths) async {
-    final batch = await context.read<PendingUploadsCubit>().createBatch(
-      List.of(paths),
-    );
+    final batch = await context.read<PendingUploadsCubit>().createBatch(paths);
     if (batch == null || !mounted) return;
-    context.read<CameraCubit>().clearStaged();
+    context.read<CameraCubit>().unstage(paths);
     unawaited(context.read<SyncCubit>().retryNow(batchId: batch.id));
     await Navigator.of(context).push(
       MaterialPageRoute<void>(builder: (_) => const PendingUploadsScreen()),
@@ -337,6 +335,7 @@ class _CaptureTray extends StatelessWidget {
             borderRadius: BorderRadius.circular(10),
             child: Image.file(
               File(paths[index]),
+              cacheWidth: (70 * MediaQuery.devicePixelRatioOf(context)).round(),
               width: 70,
               height: 76,
               fit: BoxFit.cover,

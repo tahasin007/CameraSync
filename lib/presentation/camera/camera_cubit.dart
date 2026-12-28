@@ -1,9 +1,13 @@
+import 'dart:async';
+import 'dart:developer' as developer;
+
 import 'package:camera/camera.dart';
 import 'package:equatable/equatable.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 
 import '../../domain/failures/camera_failure.dart';
 import '../../domain/repositories/camera_repository.dart';
+import '../../domain/repositories/photo_repository.dart';
 
 enum CameraPhase {
   loading,
@@ -65,32 +69,42 @@ class CameraState extends Equatable {
 }
 
 class CameraCubit extends Cubit<CameraState> {
-  CameraCubit(this._repository) : super(const CameraState());
-  final CameraRepository _repository;
+  CameraCubit(this._camera, this._photos) : super(const CameraState());
+  final CameraRepository _camera;
+  final PhotoRepository _photos;
   double _zoomAtGestureStart = 1;
   bool _initializing = false;
+  bool _inBackground = false;
   bool _resumeCamera = false;
   bool _zoomInFlight = false;
   double? _pendingZoom;
+
   Future<void> initialize() async {
     if (_initializing) return;
     _initializing = true;
     emit(state.copyWith(phase: CameraPhase.loading, clearMessage: true));
     try {
-      final session = await _repository.initialize();
+      final session = await _camera.initialize();
       final initialZoom = 1.0
           .clamp(session.minZoom, session.maxZoom)
           .toDouble();
-      await _repository.setZoom(initialZoom);
-      emit(
-        state.copyWith(
-          phase: CameraPhase.ready,
-          controller: session.controller as CameraController,
-          minZoom: session.minZoom,
-          maxZoom: session.maxZoom,
-          zoom: initialZoom,
-        ),
-      );
+      await _camera.setZoom(initialZoom);
+      if (_inBackground) {
+        // The app was left while the camera was starting.
+        _resumeCamera = true;
+        await _camera.dispose();
+      } else {
+        _resumeCamera = false;
+        emit(
+          state.copyWith(
+            phase: CameraPhase.ready,
+            controller: session.controller as CameraController,
+            minZoom: session.minZoom,
+            maxZoom: session.maxZoom,
+            zoom: initialZoom,
+          ),
+        );
+      }
     } on CameraPermissionFailure catch (error) {
       emit(
         state.copyWith(
@@ -111,16 +125,21 @@ class CameraCubit extends Cubit<CameraState> {
     } finally {
       _initializing = false;
     }
+    // The user may have come back before the camera finished closing.
+    if (_resumeCamera && !_inBackground) await appResumed();
   }
 
   Future<void> capture() async {
     if (state.phase != CameraPhase.ready || state.isCapturing) return;
     emit(state.copyWith(isCapturing: true, clearMessage: true));
     try {
-      final path = await _repository.capture();
+      final path = await _photos.save(await _camera.capture());
       emit(
         state.copyWith(
-          stagedPaths: [...state.stagedPaths, path],
+          stagedPaths: [
+            ...state.stagedPaths.where((staged) => staged != path),
+            path,
+          ],
           isCapturing: false,
         ),
       );
@@ -135,13 +154,29 @@ class CameraCubit extends Cubit<CameraState> {
   }
 
   Future<void> removeStaged(String path) async {
+    unstage([path]);
     try {
-      await _repository.deleteStagedFile(path);
-    } catch (_) {}
-    emit(state.copyWith(stagedPaths: [...state.stagedPaths]..remove(path)));
+      await _photos.delete(path);
+    } catch (error, stackTrace) {
+      developer.log(
+        'Could not delete a removed photo',
+        name: 'CameraSync.Camera',
+        error: error,
+        stackTrace: stackTrace,
+      );
+    }
   }
 
-  void clearStaged() => emit(state.copyWith(stagedPaths: const []));
+  /// Takes photos out of the tray without deleting their files.
+  void unstage(List<String> paths) => emit(
+    state.copyWith(
+      stagedPaths: [
+        for (final path in state.stagedPaths)
+          if (!paths.contains(path)) path,
+      ],
+    ),
+  );
+
   void beginScale() => _zoomAtGestureStart = state.zoom;
   Future<void> updateScale(double scale) =>
       setZoom(_zoomAtGestureStart * scale);
@@ -153,7 +188,7 @@ class CameraCubit extends Cubit<CameraState> {
       while (_pendingZoom != null) {
         final zoom = _pendingZoom!;
         _pendingZoom = null;
-        await _repository.setZoom(zoom);
+        await _camera.setZoom(zoom);
         emit(state.copyWith(zoom: zoom));
       }
     } catch (_) {
@@ -168,7 +203,7 @@ class CameraCubit extends Cubit<CameraState> {
 
   Future<void> focus(FocusPoint normalized) async {
     try {
-      await _repository.setFocusPoint(normalized);
+      await _camera.setFocusPoint(normalized);
     } catch (_) {
       emit(
         state.copyWith(
@@ -180,29 +215,31 @@ class CameraCubit extends Cubit<CameraState> {
 
   void clearMessage() => emit(state.copyWith(clearMessage: true));
 
+  /// Android can report several steps while the app is leaving the screen, so
+  /// this may run more than once before [appResumed].
   Future<void> appPaused() async {
+    _inBackground = true;
     _pendingZoom = null;
-    _resumeCamera =
-        state.phase == CameraPhase.ready ||
-        state.phase == CameraPhase.permissionPermanentlyDenied;
-    if (state.phase == CameraPhase.ready) {
-      await _repository.dispose();
+    if (state.phase == CameraPhase.permissionPermanentlyDenied) {
+      _resumeCamera = true;
+    } else if (state.phase == CameraPhase.ready) {
+      _resumeCamera = true;
+      // Remove the preview first: it cannot be drawn once the camera is closed.
       emit(state.copyWith(phase: CameraPhase.loading));
+      await _camera.dispose();
     }
   }
 
   Future<void> appResumed() async {
-    if (!_resumeCamera) return;
+    _inBackground = false;
+    if (!_resumeCamera || _initializing) return;
     _resumeCamera = false;
     await initialize();
   }
 
   @override
   Future<void> close() async {
-    for (final path in state.stagedPaths) {
-      await _repository.deleteStagedFile(path);
-    }
-    await _repository.dispose();
+    await _camera.dispose();
     return super.close();
   }
 }

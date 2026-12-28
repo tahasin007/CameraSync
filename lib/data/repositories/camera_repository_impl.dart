@@ -1,18 +1,14 @@
-import 'dart:io';
 import 'dart:ui';
 
 import 'package:camera/camera.dart';
-import 'package:path/path.dart' as p;
-import 'package:path_provider/path_provider.dart';
 import 'package:permission_handler/permission_handler.dart';
-import 'package:uuid/uuid.dart';
 
-import '../../domain/repositories/camera_repository.dart';
 import '../../domain/failures/camera_failure.dart';
+import '../../domain/repositories/camera_repository.dart';
 
 class CameraRepositoryImpl implements CameraRepository {
   CameraController? _controller;
-  final _uuid = const Uuid();
+
   @override
   Future<CameraSession> initialize() async {
     await dispose();
@@ -56,21 +52,12 @@ class CameraRepositoryImpl implements CameraRepository {
         controller.value.isTakingPicture) {
       throw StateError('Camera is not ready.');
     }
-    final captured = await controller.takePicture();
-    final directory = Directory(
-      p.join((await getApplicationDocumentsDirectory()).path, 'captures'),
-    );
-    await directory.create(recursive: true);
-    final destination = p.join(directory.path, '${_uuid.v4()}.jpg');
-    await File(captured.path).copy(destination);
-    try {
-      await File(captured.path).delete();
-    } catch (_) {}
-    return destination;
+    return (await controller.takePicture()).path;
   }
 
   @override
   Future<void> setZoom(double zoom) async => _controller?.setZoomLevel(zoom);
+
   @override
   Future<void> setFocusPoint(FocusPoint point) async {
     final controller = _controller;
@@ -83,14 +70,9 @@ class CameraRepositoryImpl implements CameraRepository {
   }
 
   @override
-  Future<void> deleteStagedFile(String path) async {
-    final file = File(path);
-    if (await file.exists()) await file.delete();
-  }
-
-  @override
   Future<void> dispose() async {
-    await _controller?.dispose();
+    final controller = _controller;
     _controller = null;
+    await controller?.dispose();
   }
 }

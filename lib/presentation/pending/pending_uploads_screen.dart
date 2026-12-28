@@ -26,7 +26,7 @@ class PendingUploadsScreen extends StatelessWidget {
         }
         return Column(
           children: [
-            _QueueSummary(batches: queue.batches),
+            _QueueSummary(queue: queue),
             if (queue.error != null)
               _InlineError(
                 message: queue.error!,
@@ -60,15 +60,12 @@ class PendingUploadsScreen extends StatelessWidget {
 }
 
 class _QueueSummary extends StatelessWidget {
-  const _QueueSummary({required this.batches});
-  final List<Batch> batches;
+  const _QueueSummary({required this.queue});
+  final PendingUploadsState queue;
   @override
   Widget build(BuildContext context) => BlocBuilder<SyncCubit, SyncState>(
     builder: (context, sync) {
-      final waiting = batches
-          .where((batch) => batch.status != UploadStatus.uploaded)
-          .length;
-      final uploaded = batches.length - waiting;
+      final waiting = queue.waitingCount;
       return Container(
         margin: const EdgeInsets.fromLTRB(12, 8, 12, 12),
         padding: const EdgeInsets.all(16),
@@ -84,7 +81,10 @@ class _QueueSummary extends StatelessWidget {
                   child: _Metric(value: '$waiting', label: 'Waiting'),
                 ),
                 Expanded(
-                  child: _Metric(value: '$uploaded', label: 'Uploaded'),
+                  child: _Metric(
+                    value: '${queue.uploadedCount}',
+                    label: 'Uploaded',
+                  ),
                 ),
                 FilledButton.tonalIcon(
                   onPressed: sync.syncing || waiting == 0

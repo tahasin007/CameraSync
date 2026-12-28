@@ -1,7 +1,12 @@
 import 'package:path/path.dart' as p;
 import 'package:sqflite/sqflite.dart';
 
+typedef DatabaseOpener = Future<Database> Function(OpenDatabaseOptions options);
+
 class AppDatabase {
+  AppDatabase({DatabaseOpener? open}) : _openWith = open ?? _openOnDevice;
+
+  final DatabaseOpener _openWith;
   Database? _database;
   Future<Database>? _opening;
 
@@ -10,7 +15,7 @@ class AppDatabase {
     if (current != null && current.isOpen) return current;
     final inProgress = _opening;
     if (inProgress != null) return inProgress;
-    final future = _open();
+    final future = _openWith(_options());
     _opening = future;
     try {
       return _database = await future;
@@ -19,9 +24,18 @@ class AppDatabase {
     }
   }
 
-  Future<Database> _open() async => openDatabase(
-    p.join(await getDatabasesPath(), 'camera_sync.db'),
+  static Future<Database> _openOnDevice(OpenDatabaseOptions options) async =>
+      databaseFactory.openDatabase(
+        p.join(await getDatabasesPath(), 'camera_sync.db'),
+        options: options,
+      );
+
+  static OpenDatabaseOptions _options() => OpenDatabaseOptions(
     version: 1,
+    // The app and the background worker share one connection. In debug builds,
+    // sqflite would otherwise undo the app's open transaction when the worker
+    // connects.
+    rollbackActiveTransactionOnOpen: false,
     onConfigure: (db) => db.execute('PRAGMA foreign_keys = ON'),
     onCreate: (db, version) async {
       await db.execute('''CREATE TABLE batches(

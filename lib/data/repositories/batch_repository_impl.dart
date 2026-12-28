@@ -9,12 +9,20 @@ import '../../domain/entities/batch_image.dart';
 import '../../domain/entities/upload_status.dart';
 import '../../domain/repositories/batch_repository.dart';
 import '../local/app_database.dart';
+import '../local/queue_change_bus.dart';
 
 class BatchRepositoryImpl implements BatchRepository {
-  BatchRepositoryImpl(this._database);
+  BatchRepositoryImpl(this._database, this._bus);
   final AppDatabase _database;
-  final _changes = StreamController<void>.broadcast();
+  final QueueChangeBus _bus;
   final _uuid = const Uuid();
+
+  static final List<String> _retryableValues = [
+    for (final status in UploadStatus.values)
+      if (status.isRetryable) status.databaseValue,
+  ];
+  static final String _isRetryable =
+      'status IN (${List.filled(_retryableValues.length, '?').join(',')})';
 
   @override
   Stream<List<Batch>> watchAll() {
@@ -22,7 +30,8 @@ class BatchRepositoryImpl implements BatchRepository {
     late StreamController<List<Batch>> controller;
     Future<void> load() async {
       try {
-        controller.add(await getAll());
+        final batches = await getAll();
+        if (!controller.isClosed) controller.add(batches);
       } catch (error, stackTrace) {
         developer.log(
           'Unable to observe upload queue',
@@ -30,14 +39,14 @@ class BatchRepositoryImpl implements BatchRepository {
           error: error,
           stackTrace: stackTrace,
         );
-        controller.addError(error, stackTrace);
+        if (!controller.isClosed) controller.addError(error, stackTrace);
       }
     }
 
     controller = StreamController<List<Batch>>(
       onListen: () {
         unawaited(load());
-        subscription = _changes.stream.listen((_) => unawaited(load()));
+        subscription = _bus.changes.listen((_) => unawaited(load()));
       },
       onCancel: () => subscription?.cancel(),
     );
@@ -45,26 +54,30 @@ class BatchRepositoryImpl implements BatchRepository {
   }
 
   @override
-  Future<List<Batch>> getAll() async {
-    return _withDatabaseRetry((db) async {
-      final rows = await db.query('batches', orderBy: 'created_at DESC');
-      final result = <Batch>[];
-      for (final row in rows) {
-        final imageRows = await db.query(
-          'batch_images',
-          where: 'batch_id = ?',
-          whereArgs: [row['id']],
-          orderBy: 'created_at',
-        );
-        result.add(_mapBatch(row, imageRows));
-      }
-      return result;
-    });
-  }
+  Future<List<Batch>> getAll() => _withDatabaseRetry((db) async {
+    // One transaction keeps the two reads consistent with each other.
+    final (rows, imageRows) = await db.transaction(
+      (txn) async => (
+        await txn.query('batches', orderBy: 'created_at DESC'),
+        await txn.query('batch_images', orderBy: 'created_at, rowid'),
+      ),
+    );
+    final imagesByBatch = <String, List<Map<String, Object?>>>{};
+    for (final image in imageRows) {
+      imagesByBatch
+          .putIfAbsent(image['batch_id']! as String, () => [])
+          .add(image);
+    }
+    return [
+      for (final row in rows) _mapBatch(row, imagesByBatch[row['id']] ?? []),
+    ];
+  });
 
   @override
-  Future<List<Batch>> getRetryable() async =>
-      (await getAll()).where((batch) => batch.status.isRetryable).toList();
+  Future<List<Batch>> getRetryable() async => [
+    for (final batch in (await getAll()).reversed)
+      if (batch.status.isRetryable) batch,
+  ];
 
   @override
   Future<Batch> createBatch(List<String> localPaths) async {
@@ -73,16 +86,15 @@ class BatchRepositoryImpl implements BatchRepository {
     }
     final id = _uuid.v4();
     final now = DateTime.now().toUtc();
-    final images = localPaths
-        .map(
-          (path) => BatchImage(
-            id: _uuid.v4(),
-            batchId: id,
-            localPath: path,
-            createdAt: now,
-          ),
-        )
-        .toList();
+    final images = [
+      for (final path in localPaths)
+        BatchImage(
+          id: _uuid.v4(),
+          batchId: id,
+          localPath: path,
+          createdAt: now,
+        ),
+    ];
     await _withDatabaseRetry(
       (db) => db.transaction((txn) async {
         await txn.insert('batches', {
@@ -101,7 +113,7 @@ class BatchRepositoryImpl implements BatchRepository {
         }
       }),
     );
-    _notifyChanged();
+    _bus.notify();
     return Batch(
       id: id,
       createdAt: now,
@@ -112,122 +124,101 @@ class BatchRepositoryImpl implements BatchRepository {
   }
 
   @override
-  Future<Batch?> claimNextRetryable() => _claim();
-
-  @override
-  Future<Batch?> claimBatch(String id) => _claim(id: id);
-
-  Future<Batch?> _claim({String? id}) async {
-    final now = DateTime.now().toUtc();
+  Future<Batch?> claimBatch(String id) async {
     final claimed = await _withDatabaseRetry(
       (db) => db.transaction((txn) async {
-        final where = id == null
-            ? 'status IN (?,?,?,?)'
-            : 'id = ? AND status IN (?,?,?,?)';
-        final args = <Object?>[
-          ...?id == null ? null : [id],
-          ..._retryableDatabaseValues,
-        ];
-        final rows = await txn.query(
-          'batches',
-          where: where,
-          whereArgs: args,
-          orderBy: 'created_at ASC',
-          limit: 1,
-        );
-        if (rows.isEmpty) return null;
-        final row = rows.first;
-        final batchId = row['id']! as String;
         final updated = await txn.rawUpdate(
-          'UPDATE batches SET status = ?, last_attempt_at = ?, retry_count = retry_count + 1 WHERE id = ? AND status IN (?,?,?,?)',
+          'UPDATE batches SET status = ?, last_attempt_at = ?, '
+          'retry_count = retry_count + 1 WHERE id = ? AND $_isRetryable',
           [
             UploadStatus.uploading.databaseValue,
-            now.toIso8601String(),
-            batchId,
-            ..._retryableDatabaseValues,
+            _now(),
+            id,
+            ..._retryableValues,
           ],
         );
         if (updated != 1) return null;
-        final imageRows = await txn.query(
+        final rows = await txn.query(
+          'batches',
+          where: 'id = ?',
+          whereArgs: [id],
+        );
+        final images = await txn.query(
           'batch_images',
           where: 'batch_id = ?',
-          whereArgs: [batchId],
-          orderBy: 'created_at',
+          whereArgs: [id],
+          orderBy: 'created_at, rowid',
         );
-        return _mapBatch({
-          ...row,
-          'status': UploadStatus.uploading.databaseValue,
-          'last_attempt_at': now.toIso8601String(),
-          'retry_count': (row['retry_count']! as int) + 1,
-        }, imageRows);
+        return _mapBatch(rows.single, images);
       }),
     );
-    if (claimed != null) _notifyChanged();
+    if (claimed != null) _bus.notify();
     return claimed;
   }
 
   @override
-  Future<void> markRetryableAsNoInternet() async {
-    await _withDatabaseRetry(
-      (db) => db.rawUpdate(
-        'UPDATE batches SET status = ? WHERE status IN (?,?,?,?)',
-        [
-          UploadStatus.failedNoInternet.databaseValue,
-          ..._retryableDatabaseValues,
-        ],
-      ),
-    );
-    _notifyChanged();
-  }
+  Future<void> renewClaim(String id) => _withDatabaseRetry(
+    (db) => db.update(
+      'batches',
+      {'last_attempt_at': _now()},
+      where: 'id = ? AND status = ?',
+      whereArgs: [id, UploadStatus.uploading.databaseValue],
+    ),
+  );
 
   @override
-  Future<void> updateStatus(
-    String id,
-    UploadStatus status, {
-    bool recordAttempt = false,
-  }) async {
-    await _withDatabaseRetry((db) async {
-      if (recordAttempt) {
-        final attemptedAt = DateTime.now().toUtc().toIso8601String();
-        await db.rawUpdate(
-          'UPDATE batches SET status = ?, last_attempt_at = ?, retry_count = retry_count + 1 WHERE id = ?',
-          [status.databaseValue, attemptedAt, id],
-        );
-      } else {
-        await db.update(
-          'batches',
-          {'status': status.databaseValue},
-          where: 'id = ?',
-          whereArgs: [id],
-        );
-      }
-    });
-    _notifyChanged();
-  }
-
-  @override
-  Future<void> recoverInterruptedUploads({required Duration olderThan}) async {
-    final cutoff = DateTime.now().toUtc().subtract(olderThan).toIso8601String();
+  Future<void> updateStatus(String id, UploadStatus status) async {
     await _withDatabaseRetry(
       (db) => db.update(
         'batches',
-        {'status': UploadStatus.pending.databaseValue},
-        where:
-            'status = ? AND (last_attempt_at IS NULL OR last_attempt_at < ?)',
-        whereArgs: [UploadStatus.uploading.databaseValue, cutoff],
+        {'status': status.databaseValue},
+        where: 'id = ?',
+        whereArgs: [id],
       ),
     );
-    _notifyChanged();
+    _bus.notify();
   }
 
-  static final List<String> _retryableDatabaseValues = [
-    UploadStatus.pending.databaseValue,
-    UploadStatus.failedNoInternet.databaseValue,
-    UploadStatus.failedLowBandwidth.databaseValue,
-    UploadStatus.failedServerError.databaseValue,
-  ];
+  @override
+  Future<void> markWaitingAsNoInternet({String? id}) async {
+    await _withDatabaseRetry(
+      (db) => db.update(
+        'batches',
+        {'status': UploadStatus.failedNoInternet.databaseValue},
+        where: id == null ? _isRetryable : '$_isRetryable AND id = ?',
+        whereArgs: [..._retryableValues, ?id],
+      ),
+    );
+    _bus.notify();
+  }
 
-  void _notifyChanged() => _changes.add(null);
+  @override
+  Future<bool> recoverInterruptedUploads({required Duration olderThan}) async {
+    final cutoff = DateTime.now().toUtc().subtract(olderThan).toIso8601String();
+    final uploading = UploadStatus.uploading.databaseValue;
+    final (recovered, remaining) = await _withDatabaseRetry(
+      (db) => db.transaction((txn) async {
+        final recovered = await txn.update(
+          'batches',
+          {'status': UploadStatus.pending.databaseValue},
+          where:
+              'status = ? AND (last_attempt_at IS NULL OR last_attempt_at < ?)',
+          whereArgs: [uploading, cutoff],
+        );
+        final remaining = await txn.query(
+          'batches',
+          columns: ['id'],
+          where: 'status = ?',
+          whereArgs: [uploading],
+        );
+        return (recovered, remaining.length);
+      }),
+    );
+    if (recovered > 0) _bus.notify();
+    return remaining > 0;
+  }
+
+  static String _now() => DateTime.now().toUtc().toIso8601String();
 
   Future<T> _withDatabaseRetry<T>(
     Future<T> Function(Database db) operation,
@@ -258,15 +249,14 @@ class BatchRepositoryImpl implements BatchRepository {
         ? null
         : DateTime.parse(row['last_attempt_at']! as String),
     retryCount: row['retry_count']! as int,
-    images: images
-        .map(
-          (image) => BatchImage(
-            id: image['id']! as String,
-            batchId: image['batch_id']! as String,
-            localPath: image['local_path']! as String,
-            createdAt: DateTime.parse(image['created_at']! as String),
-          ),
-        )
-        .toList(),
+    images: [
+      for (final image in images)
+        BatchImage(
+          id: image['id']! as String,
+          batchId: image['batch_id']! as String,
+          localPath: image['local_path']! as String,
+          createdAt: DateTime.parse(image['created_at']! as String),
+        ),
+    ],
   );
 }
